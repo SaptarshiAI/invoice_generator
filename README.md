@@ -8,7 +8,7 @@ A static invoice and quotation editor with four printable designs and a private 
 python3 -m http.server 5173 --bind 127.0.0.1
 ```
 
-Open `http://127.0.0.1:5173/index.html` for tax invoices, `/proforma.html` for proforma invoices or `/quotation.html` for quotations. Use port 5173 for the configured local sign-in redirects. Production is `https://invoice.wizardcog.com`.
+Open `http://127.0.0.1:5173/index.html` for tax invoices, `/proforma.html` for proforma invoices or `/quotation.html` for quotations. Use port 5173 for the configured local sign-in redirects. Production is `https://invoice.wizardcog.com`, used inside the team workspace at `https://www.wizardcog.com/workspace/invoice`. Opening the production address directly redirects there; an emailed sign-in link saves its session first.
 
 ## Save and issue documents
 
