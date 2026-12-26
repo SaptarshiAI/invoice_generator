@@ -66,7 +66,7 @@
     },
     async documents(type) {
       return unwrap(await (await connection()).from('documents')
-        .select('id,client_name,status,document_number,number_released_at,created_at')
+        .select('id,client_name,status,document_number,number_released_at,issue_date,created_at,total_paise:snapshot->totals->>totalPaise')
         .eq('document_type', type).order('created_at', { ascending: false }).limit(200));
     },
     async document(id) {
