@@ -55,7 +55,6 @@ const adapter = `(() => {
       const context=await browser.newContext();
       const page=await context.newPage();
       const errors=[];page.on('pageerror',error=>errors.push(error.message));
-      page.on('dialog',dialog=>dialog.accept());
       await page.route('**/cloud.js',route=>route.fulfill({contentType:'application/javascript',body:adapter}));
       await page.addInitScript(()=>{window.__prints=0;window.print=()=>{window.__prints++;};});
       const open=async()=>{await page.goto(base+'/'+(type==='invoice'?'index':'quotation')+'.html');await page.locator('#nextCloudNumber').filter({hasText:'583721'}).waitFor();};
@@ -156,7 +155,6 @@ const adapter = `(() => {
       const context=await browser.newContext();
       const page=await context.newPage();
       const errors=[];page.on('pageerror',error=>errors.push(error.message));
-      page.on('dialog',dialog=>dialog.accept());
       await page.route('**/cloud.js',route=>route.fulfill({contentType:'application/javascript',body:adapter}));
       await page.addInitScript(()=>{window.__prints=0;window.print=()=>{window.__prints++;window.__printedStatus=document.querySelector('[data-preset-field="invoiceStatus"]').textContent;};});
       const issue=async()=>{
@@ -186,6 +184,10 @@ const adapter = `(() => {
       assert.equal(await page.locator('[data-preset-field="invoiceNumber"]').first().textContent(),'WCP-A7F3-583721');
       assert.equal(await page.locator('[data-preset-field="invoiceType"]').textContent(),'Proforma Invoice');
       await page.click('#releaseNumber');
+      await page.locator('.confirm-dialog').getByRole('button',{name:'Go back'}).click();
+      assert.equal(await page.evaluate(()=>window.__cloudTest.read().docs.some(doc=>doc.number_released_at)),false);
+      await page.click('#releaseNumber');
+      await page.locator('.confirm-dialog').getByRole('button',{name:'Cancel & reuse number'}).click();
       await page.locator('#nextCloudNumber').filter({hasText:'reused'}).waitFor();
       assert.equal(await page.locator('#releaseNumberGroup').isVisible(),false);
       assert.equal(await page.locator('#documentStatusSelect').isDisabled(),true);

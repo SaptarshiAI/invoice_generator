@@ -232,6 +232,36 @@ select {
   min-height: 36px;
 }
 
+.confirm-dialog {
+  width: min(420px, calc(100vw - 32px));
+  padding: 24px;
+  color: var(--ink);
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  box-shadow: var(--shadow);
+}
+
+.confirm-dialog::backdrop {
+  background: rgba(23, 32, 27, 0.45);
+}
+
+.confirm-dialog p {
+  margin: 0 0 20px;
+  line-height: 1.5;
+  white-space: pre-line;
+}
+
+.confirm-dialog form {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+}
+
+.confirm-dialog button {
+  padding: 0 16px;
+}
+
 .ghost-button {
   min-height: auto;
   padding: 5px 8px;

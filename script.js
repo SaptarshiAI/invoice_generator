@@ -617,10 +617,11 @@ function initializeWorkspace() {
     catch (error) { showCloudError(error); }
   });
   document.getElementById('documentHistory').addEventListener('change', async event => {
-    if (!event.target.value) return;
+    const documentId = event.target.value;
+    if (!documentId) return;
     try {
-      if (documentDirty && !window.confirm('Load this document? Save your current draft first if you want to keep these edits.')) return;
-      currentDocument = await cloud.document(event.target.value);
+      if (documentDirty && !await askToConfirm('Load this document? Save your current draft first if you want to keep these edits.', 'Load document')) return;
+      currentDocument = await cloud.document(documentId);
       applyInvoiceState(currentDocument.snapshot, { document: true });
       documentDirty = false;
       renderDocumentState();
@@ -638,7 +639,7 @@ function initializeWorkspace() {
   document.getElementById('releaseNumber').addEventListener('click', async () => {
     if (!currentDocument || currentDocument.status !== 'issued') return;
     const number = currentDocument.document_number;
-    if (!window.confirm(`Cancel ${number} and reuse its number?\n\nOnly do this if it was never sent to the client. The cancelled record stays in history, and ${number} will be assigned to the next ${documentLabel} you finalize.`)) return;
+    if (!await askToConfirm(`Cancel ${number} and reuse its number?\n\nOnly do this if it was never sent to the client. The cancelled record stays in history, and ${number} will be assigned to the next ${documentLabel} you finalize.`, 'Cancel & reuse number')) return;
     try {
       currentDocument = await cloud.releaseNumber(currentDocument.id);
       renderDocumentState();
@@ -718,6 +719,29 @@ function syncRecipientGstin() {
     setPresetField('clientState', InvoiceGST.stateLabel(gstin.slice(0, 2)));
     if (!placeOfSupplyTouched) document.getElementById('placeOfSupplySelect').value = gstin.slice(0, 2);
   }
+}
+
+// Safari ignores window.confirm() inside the workspace frame, so ask on the page.
+function askToConfirm(message, confirmLabel) {
+  const dialog = document.createElement('dialog');
+  dialog.className = 'confirm-dialog';
+  const text = document.createElement('p');
+  text.id = 'confirmMessage';
+  text.textContent = message;
+  dialog.setAttribute('aria-labelledby', text.id);
+  const actions = document.createElement('form');
+  actions.method = 'dialog';
+  actions.innerHTML = '<button class="secondary-button" value="">Go back</button><button class="primary-button" value="confirm"></button>';
+  actions.lastElementChild.textContent = confirmLabel;
+  dialog.append(text, actions);
+  document.body.append(dialog);
+  dialog.showModal();
+  return new Promise((resolve) => {
+    dialog.addEventListener('close', () => {
+      dialog.remove();
+      resolve(dialog.returnValue === 'confirm');
+    });
+  });
 }
 
 function showCloudError(error) {
