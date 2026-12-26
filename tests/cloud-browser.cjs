@@ -16,10 +16,10 @@ const adapter = `(() => {
     ready: Promise.resolve(), get user() { return read().signedOut ? null : {id:'test-owner', email:'wizardcogofficial@gmail.com'}; }, failure:'',
     subscribe() {}, async businessSettings() { return null; },
     async presets() { return Object.values(read().presets); },
-    async documents() {
+    async documents(type) {
       const state=read();
       if(state.failRefresh) { state.failRefresh=false; write(state); throw Error('Simulated refresh failure'); }
-      return state.docs;
+      return state.docs.filter(doc=>doc.document_type===type).reverse();
     },
     async nextNumber(type) { const state=read(); return released(state,type) || prefix(type)+'-A7F3-'+state.next; },
     async releaseNumber(id) { const state=read(); const doc=state.docs.find(d=>d.id===id); doc.status='cancelled'; doc.number_released_at='2026-05-02'; write(state); return copy(doc); },
@@ -48,6 +48,11 @@ const adapter = `(() => {
     async savePreset(type,name,snapshot) { const state=read();state.presets[type+':'+name]={document_type:type,name,snapshot};write(state); }
   };
 })();`;
+const answer = (page, name) => page.locator('.confirm-dialog').getByRole('button', { name }).click();
+async function finalize(page) {
+  await page.click('#printInvoice');
+  await answer(page, 'Finalize & print');
+}
 (async () => {
   const browser=await chromium.launch({headless:true,...(process.platform==='darwin'?{executablePath:'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'}:{})});
   try {
@@ -74,15 +79,15 @@ const adapter = `(() => {
       assert.equal(await page.locator('[data-preset-field="invoiceNumber"]').first().textContent(),'DRAFT');
       assert.equal(await page.evaluate(()=>window.__cloudTest.read().next),583721);
       await open();
-      await page.selectOption('#documentHistory','doc-1');
+      await page.click('#recentDocuments [data-id="doc-1"]');
       await page.waitForFunction(()=>document.querySelector('[data-preset-field="clientName"]').textContent==='Workflow test client');
-      await page.click('#printInvoice');
+      await finalize(page);
       await page.waitForFunction(()=>window.__prints===1);
       const expected=(type==='invoice'?'WC':'WCQ')+'-A7F3-583721';
       assert.equal(await page.locator('[data-preset-field="invoiceNumber"]').first().textContent(),expected);
       assert.equal(await page.locator('[data-preset-field="issueDate"]').first().textContent(),'May 1, 2026');
       assert.equal(await page.locator('[data-preset-field="clientName"]').getAttribute('contenteditable'),'false');
-      assert.equal(await page.locator('#templateSelect').isDisabled(),true);
+      assert.equal(await page.locator('input[name="template"]:checked').isDisabled(),true);
       if(type==='invoice') {
         await page.selectOption('#copyTypeSelect','supplier');
         assert.equal(await page.locator('[data-preset-field="copyType"]').textContent(),'Duplicate for Supplier');
@@ -111,15 +116,15 @@ const adapter = `(() => {
       assert.equal(await page.evaluate(()=>Boolean(window.__xss)),false);
       // An issued record must still print if refreshing history fails afterwards.
       await page.evaluate(()=>{const state=window.__cloudTest.read();state.failRefresh=true;window.__cloudTest.write(state);});
-      await page.click('#printInvoice');
+      await finalize(page);
       await page.waitForFunction(()=>window.__prints===1);
       assert.equal(await page.evaluate(()=>window.__cloudTest.read().next),583723);
-      assert.match(await page.locator('#cloudStatus').textContent(),/Document saved.*History could not refresh/);
+      assert.match(await page.locator('#toastMessage').textContent(),/Document saved.*History could not refresh/);
       // Recover a committed invoice after the finalization response was lost.
       await page.selectOption('#presetSelect',type+':Saved client');
       await page.evaluate(()=>{const state=window.__cloudTest.read();state.loseResponse=true;window.__cloudTest.write(state);});
-      await page.click('#printInvoice');
-      await page.locator('#cloudStatus').filter({hasText:'lost finalization response'}).waitFor();
+      await finalize(page);
+      await page.locator('#printFeedbackMessage').filter({hasText:'lost finalization response'}).waitFor();
       const beforeRetry=await page.evaluate(()=>window.__cloudTest.read());
       await page.click('#printInvoice');
       await page.waitForFunction(()=>window.__prints===2);
@@ -161,7 +166,7 @@ const adapter = `(() => {
         await page.goto(base+'/proforma.html');
         await page.locator('#nextCloudNumber').filter({hasText:'WCP-A7F3-583721'}).waitFor();
         await page.locator('[data-preset-field="clientName"]').fill('Proforma client');
-        await page.click('#printInvoice');
+        await finalize(page);
         await page.waitForFunction(()=>window.__prints>=1);
       };
       // An invoice preset is offered on the proforma page and adopts proforma labels.
@@ -179,7 +184,7 @@ const adapter = `(() => {
       assert.equal(await page.locator('[data-preset-field="copyType"]').textContent(),'Proforma — not a tax invoice');
       assert.equal(await page.locator('[data-preset-field="bankName"]').textContent(),'Preset Bank');
       assert.equal(await page.locator('[data-item-description]').first().textContent(),'Preset service');
-      assert.equal(await page.locator('#templateSelect').inputValue(),'signal');
+      assert.equal(await page.locator('input[name="template"]:checked').inputValue(),'signal');
       await issue();
       assert.equal(await page.locator('[data-preset-field="invoiceNumber"]').first().textContent(),'WCP-A7F3-583721');
       assert.equal(await page.locator('[data-preset-field="invoiceType"]').textContent(),'Proforma Invoice');
@@ -204,14 +209,14 @@ const adapter = `(() => {
       assert.equal(await page.locator('[data-preset-field="copyType"]').textContent(),'Original for Recipient');
       assert.match(await page.locator('[data-preset-field="notes"]').textContent(),/Against proforma invoice WCP-A7F3-583721/);
       await page.selectOption('#recipientTypeSelect','unregistered');
-      await page.click('#printInvoice');
+      await finalize(page);
       await page.waitForFunction(()=>window.__prints===1);
       assert.equal(await page.evaluate(()=>window.__printedStatus),'Unpaid');
       // A paid proforma's tax invoice prints as Paid, even from a draft reopened later.
       await page.goto(base+'/proforma.html');
       await page.locator('#nextCloudNumber').filter({hasText:'WCP-A7F3-'}).waitFor();
       await page.locator('[data-preset-field="clientName"]').fill('Paid client');
-      await page.click('#printInvoice');
+      await finalize(page);
       await page.waitForFunction(()=>window.__prints===1);
       await page.selectOption('#documentStatusSelect','paid');
       await page.locator('[data-preset-field="invoiceStatus"]').first().filter({hasText:'Paid'}).waitFor();
@@ -224,14 +229,13 @@ const adapter = `(() => {
       await page.waitForFunction(()=>window.__cloudTest.read().docs.some(doc=>doc.client_name==='Paid client'&&doc.document_type==='invoice'));
       const paidDraft=await page.evaluate(()=>window.__cloudTest.read().docs.find(doc=>doc.client_name==='Paid client'&&doc.document_type==='invoice').id);
       await page.goto(base+'/index.html');
-      await page.locator('#documentHistory option[value="'+paidDraft+'"]').waitFor({state:'attached'});
-      await page.selectOption('#documentHistory',paidDraft);
+      await page.click('#recentDocuments [data-id="'+paidDraft+'"]');
       await page.waitForFunction(()=>document.querySelector('[data-preset-field="clientName"]').textContent==='Paid client');
       assert.equal(await page.locator('[data-preset-field="invoiceStatus"]').first().textContent(),'Draft');
       // If marking it paid fails, nothing prints as Unpaid and the next click finishes the job.
       await page.evaluate(()=>{const state=window.__cloudTest.read();state.failStatus=true;window.__cloudTest.write(state);});
-      await page.click('#printInvoice');
-      await page.locator('#cloudStatus').filter({hasText:'Simulated status failure'}).waitFor();
+      await finalize(page);
+      await page.locator('#printFeedbackMessage').filter({hasText:'Simulated status failure'}).waitFor();
       assert.equal(await page.evaluate(()=>window.__prints),0);
       await page.click('#printInvoice');
       await page.waitForFunction(()=>window.__prints===1);
@@ -239,6 +243,85 @@ const adapter = `(() => {
       assert.equal(await page.evaluate(id=>window.__cloudTest.read().docs.find(doc=>doc.id===id).status,paidDraft),'paid');
       assert.deepEqual(errors,[]);
       console.log('proforma: own series, cancel-and-reuse number, conversion to tax invoice draft and paid carry-over passed');
+      await context.close();
+    }
+    // Editing beside the document, and the guards against losing unsaved work.
+    {
+      const context=await browser.newContext({colorScheme:'light'});
+      const page=await context.newPage();
+      const errors=[];page.on('pageerror',error=>errors.push(error.message));
+      await page.route('**/cloud.js',route=>route.fulfill({contentType:'application/javascript',body:adapter}));
+      await page.addInitScript(()=>{window.__prints=0;window.print=()=>{window.__prints++;};});
+      await page.goto(base+'/index.html');
+      const field=name=>page.locator('[data-preset-field="'+name+'"]').first();
+      const state=()=>page.evaluate(()=>window.__cloudTest.read());
+      await page.fill('#clientNameInput','Side <b>panel</b> & Co');
+      assert.equal(await field('clientName').textContent(),'Side <b>panel</b> & Co');
+      await page.fill('#clientAddressInput','12 Park Street\nPune');
+      assert.equal(await field('clientAddress').innerHTML(),'12 Park Street<br>Pune');
+      await field('clientAddress').fill('Edited on the page');
+      assert.equal(await page.inputValue('#clientAddressInput'),'Edited on the page');
+      await page.fill('#clientGstinInput','27AAPFU0939F1ZW');
+      assert.match(await page.locator('#clientGstinHint').textContent(),/isn’t valid/);
+      await page.fill('#clientGstinInput','27aapfu0939f1zv');
+      assert.match(await page.locator('#clientGstinHint').textContent(),/Valid GSTIN, Maharashtra/);
+      assert.equal(await field('clientGstin').textContent(),'27AAPFU0939F1ZV');
+      assert.equal(await page.inputValue('#placeOfSupplySelect'),'27');
+      assert.equal(await page.locator('#igstRow').isVisible(),true);
+      // Removing a line can be undone in place.
+      await page.locator('.line-item').nth(1).hover();
+      await page.locator('.remove-line').nth(1).click();
+      assert.equal(await page.locator('.line-item').count(),2);
+      await page.click('#toastAction');
+      assert.equal(await page.locator('[data-item-description]').nth(1).textContent(),'Website integration setup');
+      await page.click('#addItem');
+      await page.keyboard.type('Typed service');
+      assert.equal(await page.locator('[data-item-description]').last().textContent(),'Typed service');
+      // Going back from any of these keeps the work.
+      for(const leave of ['#newInvoice','.document-nav a[href="quotation.html"]']) {
+        await page.click(leave);
+        await answer(page,'Go back');
+        assert.equal(await field('clientName').textContent(),'Side <b>panel</b> & Co');
+      }
+      await page.click('#printInvoice');
+      await answer(page,'Go back');
+      assert.deepEqual([(await state()).finalizes,(await state()).saves,await page.evaluate(()=>window.__prints)],[0,0,0]);
+      await page.keyboard.press('ControlOrMeta+s');
+      await page.locator('#saveState').filter({hasText:'Draft saved'}).waitFor();
+      assert.equal((await state()).docs[0].client_name,'Side <b>panel</b> & Co');
+      await page.click('#openDocuments');
+      await page.fill('#documentSearch','nobody');
+      assert.equal(await page.locator('#documentResults button').count(),0);
+      await page.fill('#documentSearch','side');
+      assert.equal(await page.locator('#documentResults button').count(),1);
+      await page.click('#documentFilters [data-status="paid"]');
+      assert.equal(await page.locator('#documentResults button').count(),0);
+      await page.click('#closeDocuments');
+      await page.click('.document-nav a[href="quotation.html"]');
+      await page.waitForURL(/quotation\.html$/);
+      assert.deepEqual(errors,[]);
+      console.log('editor: client fields, undo, unsaved-work guards, shortcut and search passed');
+      await context.close();
+    }
+    // Inside the workspace the theme comes from that page only, and is remembered.
+    {
+      const context=await browser.newContext({colorScheme:'light'});
+      const page=await context.newPage();
+      const studio='https://invoice.wizardcog.com';
+      await page.route(studio+'/**',async route=>route.fulfill({response:await route.fetch({url:route.request().url().replace(studio,base)})}));
+      await page.route('**/cloud.js',route=>route.fulfill({contentType:'application/javascript',body:adapter}));
+      const host=origin=>page.route(origin+'/**',route=>route.fulfill({contentType:'text/html',body:'<iframe src="'+studio+'/index.html"></iframe>'}));
+      await host('https://www.wizardcog.com');await host('https://example.com');
+      const send=()=>page.evaluate(()=>document.querySelector('iframe').contentWindow.postMessage({type:'wizardcog-theme',theme:'dark'},'*'));
+      const theme=()=>page.frames()[1].evaluate(()=>document.documentElement.dataset.theme);
+      await page.goto('https://example.com/');await send();await page.waitForTimeout(100);
+      assert.equal(await theme(),'light');
+      await page.goto('https://www.wizardcog.com/workspace/invoice');await send();
+      await page.frames()[1].waitForFunction(()=>document.documentElement.dataset.theme==='dark');
+      assert.equal(await page.frames()[1].locator('.workspace').evaluate(node=>getComputedStyle(node).colorScheme),'light');
+      await page.reload();
+      assert.equal(await theme(),'dark');
+      console.log('theme: follows the workspace only and is remembered');
       await context.close();
     }
   } finally {await browser.close();}

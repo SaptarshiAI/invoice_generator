@@ -5,95 +5,15 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Invoice Studio</title>
     <script src="workspace-redirect.js"></script>
+    <script src="theme.js"></script>
     <link rel="stylesheet" href="styles.css" />
+    <link rel="stylesheet" href="studio.css" />
   </head>
   <body>
     <div class="app-shell">
-      <aside class="sidebar" aria-label="Invoice controls">
-        <div class="brand">
-          <span class="brand-mark">IS</span>
-          <div>
-            <h1>Invoice Studio</h1>
-            <p>Editable designs for repeat clients.</p>
-          </div>
-        </div>
-
-        <nav class="document-nav" aria-label="Document type">
-          <a href="index.html" aria-current="page">Invoice</a>
-          <a href="proforma.html">Proforma</a>
-          <a href="quotation.html">Quotation</a>
-        </nav>
-
-        <section class="panel">
-          <div class="panel-title">
-            <span>Design</span>
-            <button class="ghost-button" id="resetDesign" type="button">Reset</button>
-          </div>
-          <label class="field-label" for="templateSelect">Template</label>
-          <select id="templateSelect" class="field-input template-select" aria-label="Choose invoice design">
-            <option value="corporate">Corporate Teal - navy, teal, executive</option>
-            <option value="atelier">Atelier - warm premium brand</option>
-            <option value="signal">Signal - bold modern system</option>
-            <option value="porcelain" selected>Porcelain - plum, blush &amp; elegant serif</option>
-          </select>
-        </section>
-
-        <section class="panel">
-          <div class="panel-title">
-            <span>Client Preset</span>
-            <button class="ghost-button" id="savePreset" type="button">Save</button>
-          </div>
-          <label class="field-label" for="presetName">Preset name</label>
-          <input id="presetName" class="field-input" value="Porcelain Default" />
-          <label class="field-label" for="presetSelect">Saved presets</label>
-          <select id="presetSelect" class="field-input">
-            <option value="">Choose a saved preset</option>
-          </select>
-        </section>
-
-        <section class="panel">
-          <div class="panel-title">
-            <span>Brand Assets</span>
-          </div>
-          <label class="upload-card">
-            <input id="logoUpload" type="file" accept="image/*" />
-            <span>Upload logo</span>
-            <small>PNG, JPG, or SVG</small>
-          </label>
-          <button class="secondary-button slim-button" id="clearLogo" type="button">Remove logo</button>
-          <label class="upload-card">
-            <input id="imageUpload" type="file" accept="image/*" />
-            <span>Add cover image</span>
-            <small>Optional visual block</small>
-          </label>
-          <button class="secondary-button slim-button" id="clearImage" type="button">Remove cover image</button>
-        </section>
-
-        <section class="panel compact-panel">
-          <div class="panel-title">
-            <span>Invoice Tools</span>
-          </div>
-          <button class="primary-button" id="addItem" type="button">Add line item</button>
-          <button class="secondary-button" id="printInvoice" type="button">Finalize &amp; Print</button>
-          <p class="panel-help" id="printAuthHint">Sign in to assign an invoice number and print the final invoice.</p>
-          <div class="print-feedback" id="printFeedback" tabindex="-1" hidden>
-            <p id="printFeedbackMessage" role="alert"></p>
-            <button class="secondary-button slim-button" id="printSignIn" type="button" hidden>Go to sign-in</button>
-          </div>
-          <button class="secondary-button" id="printDraft" type="button">Print draft</button>
-          <button class="secondary-button" id="newInvoice" type="button">New invoice</button>
-        </section>
-      </aside>
-
+      <script src="gst.js"></script>
+      <script src="shell.js"></script>
       <main class="workspace">
-        <div class="topbar">
-          <div>
-            <strong>Everything on the invoice can be clicked and edited.</strong>
-            <span>Use one preset per client to keep the design consistent.</span>
-          </div>
-          <div class="status-pill" id="saveStatus">Ready</div>
-        </div>
-
         <article class="invoice-page template-porcelain" id="invoicePage">
           <header class="invoice-hero">
             <div class="brand-block">
@@ -277,7 +197,6 @@
       </main>
     </div>
 
-    <script src="gst.js"></script>
     <script src="cloud-config.js"></script>
     <script src="cloud.js"></script>
     <script src="script.js"></script>

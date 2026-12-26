@@ -1,5 +1,5 @@
 const invoicePage = document.getElementById("invoicePage");
-const templateSelect = document.getElementById("templateSelect");
+const templateInputs = [...document.querySelectorAll('input[name="template"]')];
 const logoUpload = document.getElementById("logoUpload");
 const imageUpload = document.getElementById("imageUpload");
 const logoBox = document.getElementById("logoBox");
@@ -8,7 +8,6 @@ const lineItems = document.getElementById("lineItems");
 const subtotal = document.getElementById("subtotal");
 const grandTotal = document.getElementById("grandTotal");
 const taxAmount = document.getElementById("taxAmount");
-const saveStatus = document.getElementById("saveStatus");
 const presetName = document.getElementById("presetName");
 const presetSelect = document.getElementById("presetSelect");
 
@@ -19,7 +18,13 @@ const documentType = ["quotation", "proforma"].includes(document.body.dataset.do
   : "invoice";
 const isQuotation = documentType === "quotation";
 const isProforma = documentType === "proforma";
-const documentLabel = { invoice: "invoice", quotation: "quotation", proforma: "proforma invoice" }[documentType];
+const statusLabels = {
+  draft: "Draft",
+  issued: isQuotation ? "Issued" : isProforma ? "Awaiting payment" : "Unpaid",
+  paid: "Paid",
+  cancelled: "Cancelled",
+};
+const sampleClientName = getPresetFieldText("clientName");
 const proformaHandoffKey = "invoice-from-proforma";
 const storageKey = `${documentType}-studio-presets`;
 const presetTypes = ["invoice", "proforma", "quotation"];
@@ -30,6 +35,9 @@ let currentDocument = null;
 let cloudPresets = null;
 let lastCloudUser = null;
 let documentDirty = false;
+let presetUntouched = false;
+let savedDocuments = [];
+let documentFilter = "";
 let placeOfSupplyTouched = false;
 let totalsBreakdown;
 let isFinalizing = false;
@@ -110,12 +118,38 @@ function setInvoiceDates(issueDate = new Date()) {
   setPresetField("dueDate", formatInvoiceDate(addDays(issueDate, 15)));
 }
 
-function setStatus(message) {
-  saveStatus.textContent = message;
+function setStatus(message, { tone = "", action, onAction } = {}) {
+  const toast = document.getElementById("toast");
+  const button = document.getElementById("toastAction");
+  document.getElementById("toastMessage").textContent = message;
+  toast.dataset.tone = tone;
+  button.hidden = !action;
+  button.textContent = action || "";
+  button.onclick = () => { hideStatus(); onAction?.(); };
+  toast.hidden = false;
   window.clearTimeout(setStatus.timer);
-  setStatus.timer = window.setTimeout(() => {
-    saveStatus.textContent = "Ready";
-  }, 1800);
+  // Errors stay until they are dismissed or replaced.
+  if (tone !== "error") setStatus.timer = window.setTimeout(hideStatus, action ? 7000 : 3000);
+}
+
+function hideStatus() {
+  document.getElementById("toast").hidden = true;
+}
+
+function markDirty() {
+  documentDirty = true;
+  presetUntouched = false;
+  renderSaveState();
+}
+
+// True when leaving this document would lose something the person typed.
+function hasUnsavedWork() {
+  return documentDirty && !presetUntouched && (!currentDocument || currentDocument.status === "draft");
+}
+
+async function confirmLeaving(action) {
+  if (!hasUnsavedWork()) return true;
+  return askToConfirm(`Leave without saving?\n\nThe changes to this ${documentType} aren’t saved. Go back and select Save draft to keep them.`, action);
 }
 
 function calculateTotals() {
@@ -165,10 +199,12 @@ function setLogo(src) {
   img.alt = "Uploaded logo";
   img.src = src;
   logoBox.appendChild(img);
+  renderImageControls();
 }
 
 function clearLogo() {
   logoBox.innerHTML = "<span>Logo</span>";
+  renderImageControls();
 }
 
 function setCoverImage(src) {
@@ -178,11 +214,21 @@ function setCoverImage(src) {
   img.alt = `Uploaded ${documentType} visual`;
   img.src = src;
   imageStrip.appendChild(img);
+  renderImageControls();
 }
 
 function clearCoverImage() {
   imageStrip.classList.add("is-empty");
   imageStrip.innerHTML = "<span>Optional image area</span>";
+  renderImageControls();
+}
+
+function renderImageControls() {
+  for (const [box, uploadId, clearId] of [[logoBox, "logoUpload", "clearLogo"], [imageStrip, "imageUpload", "clearImage"], [document.getElementById("signatureImage"), "signatureUpload", "clearSignature"]]) {
+    const hasImage = Boolean(box.querySelector("img"));
+    document.getElementById(clearId).hidden = !hasImage;
+    document.getElementById(uploadId).nextElementSibling.textContent = hasImage ? "Replace" : "Choose";
+  }
 }
 
 function setPresetField(name, value) {
@@ -210,7 +256,7 @@ function applyWizardCogDefaults() {
   Object.entries(wizardCogDefaults).forEach(([key, value]) => setPresetField(key, value));
   setPresetField("invoiceNumber", "DRAFT");
   setInvoiceDates();
-  presetName.value = `${templateSelect.selectedOptions[0].textContent.split(" - ")[0]} Default`;
+  presetName.value = "";
   setLogo(wizardCogLogo);
   clearCoverImage();
 }
@@ -231,6 +277,7 @@ function addLineItem(description = "New service", qty = "1", rate = "0", sac = "
   row.querySelector('[data-number="rate"]').textContent = String(cleanNumber(rate));
   lineItems.appendChild(row);
   calculateTotals();
+  return row;
 }
 
 // Presets from every document type, so a client set up once can be reused on any page.
@@ -302,6 +349,7 @@ function collectInvoiceState() {
 
 function applyInvoiceState(state, options = {}) {
   if (!state) return;
+  hideStatus(); // An undo there belongs to the document being replaced.
   setDocumentLocked(false);
   applyTemplate(state.template || defaultTemplate);
 
@@ -328,6 +376,7 @@ function applyInvoiceState(state, options = {}) {
   setQrImage(state.einvoice?.qr || '');
   document.getElementById('eInvoiceEnabled').checked = Boolean(state.einvoice?.enabled);
   document.getElementById('einvoiceDetails').hidden = !state.einvoice?.enabled;
+  renderEInvoiceOptions();
   document.getElementById('placeOfSupplySelect').value = state.taxSettings?.placeOfSupply || '19';
   document.getElementById('reverseChargeSelect').value = state.taxSettings?.reverseCharge ? 'yes' : 'no';
   document.getElementById('recipientTypeSelect').value = state.taxSettings?.recipientType || 'registered';
@@ -344,6 +393,7 @@ function applyInvoiceState(state, options = {}) {
     setInvoiceDates();
   }
   calculateTotals();
+  syncClientInputs();
   renderDocumentState();
 }
 
@@ -358,6 +408,8 @@ function refreshPresetSelect() {
     names.forEach((name) => group.append(new Option(name, presetKey(type, name))));
     presetSelect.appendChild(group);
   });
+  document.getElementById("importLocalPresets").hidden = !cloud.user
+    || Object.keys(getLocalPresets()).every((name) => presets.some((preset) => preset.type === documentType && preset.name === name));
 }
 
 function presetKey(type, name) {
@@ -371,58 +423,44 @@ function applyTemplate(template, options = {}) {
     : defaultTemplate;
   invoicePage.classList.remove(...[...invoicePage.classList].filter((name) => name.startsWith("template-")));
   invoicePage.classList.add(`template-${normalizedTemplate}`);
-  if (templateSelect) templateSelect.value = normalizedTemplate;
+  templateInputs.forEach((input) => { input.checked = input.value === normalizedTemplate; });
   if (options.applyDefaults) {
     applyWizardCogDefaults();
   }
 }
 
-templateSelect.addEventListener("change", () => {
-  applyTemplate(templateSelect.value);
-  documentDirty = true;
-  setStatus("Design applied");
-});
+templateInputs.forEach((input) => input.addEventListener("change", () => {
+  applyTemplate(input.value);
+  markDirty();
+}));
 
-logoUpload.addEventListener("change", (event) => {
-  readFileAsDataUrl(event.target.files[0], (src) => {
-    setLogo(src);
-    documentDirty = true;
-    setStatus("Logo added");
+function onImageChosen(inputId, apply) {
+  const input = document.getElementById(inputId);
+  input.addEventListener("change", () => {
+    readFileAsDataUrl(input.files[0], (src) => {
+      apply(src);
+      markDirty();
+    });
+    input.value = ""; // Choosing the same file again should still work.
   });
-});
+}
 
-imageUpload.addEventListener("change", (event) => {
-  readFileAsDataUrl(event.target.files[0], (src) => {
-    setCoverImage(src);
-    documentDirty = true;
-    setStatus("Image added");
+onImageChosen("logoUpload", setLogo);
+onImageChosen("imageUpload", setCoverImage);
+onImageChosen("signatureUpload", setSignature);
+onImageChosen("qrUpload", setQrImage);
+
+for (const [id, clear, focusId] of [["clearLogo", clearLogo, "logoUpload"], ["clearImage", clearCoverImage, "imageUpload"], ["clearSignature", () => setSignature(""), "signatureUpload"]]) {
+  document.getElementById(id).addEventListener("click", () => {
+    clear();
+    markDirty();
+    document.getElementById(focusId).focus();
   });
-});
-
-document.getElementById("clearLogo").addEventListener("click", () => {
-  clearLogo();
-  documentDirty = true;
-  setStatus("Logo removed");
-});
-
-document.getElementById("clearImage").addEventListener("click", () => {
-  clearCoverImage();
-  documentDirty = true;
-  setStatus("Image removed");
-});
-
-document.getElementById("addItem").addEventListener("click", () => {
-  addLineItem();
-  documentDirty = true;
-  setStatus("Line item added");
-});
+}
 
 document.getElementById("printInvoice").addEventListener("click", finalizeAndPrint);
-document.getElementById('printSignIn').addEventListener('click', () => {
-  const email = document.getElementById('cloudEmail');
-  email.scrollIntoView({ block: 'center' });
-  email.focus({ preventScroll: true });
-});
+document.getElementById('printSignIn').addEventListener('click', () => revealField(document.getElementById('cloudEmail')));
+document.getElementById('printFeedbackClose').addEventListener('click', () => { document.getElementById('printFeedback').hidden = true; });
 document.getElementById('printDraft').addEventListener('click', () => {
   document.getElementById('printFeedback').hidden = true;
   if (!currentDocument || currentDocument.status === 'draft') setInvoiceDates();
@@ -435,18 +473,55 @@ window.addEventListener("afterprint", () => {
   document.title = defaultDocumentTitle;
 });
 
-document.getElementById("newInvoice").addEventListener("click", () => {
-  window.location.reload();
+async function leaveFor(open, action) {
+  if (!await confirmLeaving(action)) return;
+  documentDirty = false;
+  open();
+}
+
+document.getElementById("newInvoice").addEventListener("click", () => leaveFor(() => window.location.reload(), `Start new ${documentType}`));
+
+document.querySelector(".document-nav").addEventListener("click", (event) => {
+  const link = event.target.closest("a");
+  if (!link || event.metaKey || event.ctrlKey || event.shiftKey || !hasUnsavedWork()) return;
+  event.preventDefault();
+  leaveFor(() => window.location.assign(link.href), `Open ${link.textContent.toLowerCase()}`);
 });
 
-document.getElementById("resetDesign").addEventListener("click", () => {
+window.addEventListener("beforeunload", (event) => {
+  if (hasUnsavedWork()) event.preventDefault();
+});
+
+// On small screens the details and the document are shown one at a time.
+function setView(view) {
+  document.querySelector(".app-shell").dataset.view = view;
+  document.querySelectorAll(".view-switch button").forEach((button) => {
+    button.setAttribute("aria-pressed", String(button.dataset.view === view));
+  });
+}
+
+document.querySelector(".view-switch").addEventListener("click", (event) => {
+  const button = event.target.closest("button");
+  if (button) setView(button.dataset.view);
+});
+
+function revealField(field) {
+  setView(field.closest(".sidebar") ? "details" : "document");
+  field.scrollIntoView({ block: "center" });
+  field.focus({ preventScroll: true });
+}
+
+document.getElementById("resetDesign").addEventListener("click", async () => {
+  if (!await askToConfirm("Reset the design and business details?\n\nThis puts back the Porcelain design and WizardCog’s standard logo, contact details, bank details and notes, and clears the client’s GSTIN. Services stay as they are.", "Reset")) return;
   applyTemplate(defaultTemplate, { applyDefaults: true });
   clearCoverImage();
   currentDocument = null;
   paidFromProforma = false;
-  documentDirty = true;
+  calculateTotals();
+  syncClientInputs();
   renderDocumentState();
-  setStatus("Design reset");
+  markDirty();
+  setStatus("Design and business details reset");
 });
 
 document.getElementById("savePreset").addEventListener("click", async () => {
@@ -456,6 +531,8 @@ document.getElementById("savePreset").addEventListener("click", async () => {
     presetName.focus();
     return;
   }
+  if (getPresets().some((preset) => preset.type === documentType && preset.name === name)
+    && !await askToConfirm(`Replace the preset “${name}”?\n\nIt will be overwritten with what’s on this ${documentType} now.`, "Replace preset")) return;
 
   try {
     const state = collectInvoiceState();
@@ -469,21 +546,27 @@ document.getElementById("savePreset").addEventListener("click", async () => {
       refreshPresetSelect();
     }
     presetSelect.value = presetKey(documentType, name);
-    setStatus(cloud.user ? 'Preset saved to cloud' : 'Preset saved in this browser');
+    setStatus(cloud.user ? 'Preset saved' : 'Preset saved in this browser');
   } catch (error) { showCloudError(error); }
 });
 
-presetSelect.addEventListener("change", () => {
-  const preset = getPresets().find((entry) => presetKey(entry.type, entry.name) === presetSelect.value);
+presetSelect.addEventListener("change", async () => {
+  const key = presetSelect.value;
+  const preset = getPresets().find((entry) => presetKey(entry.type, entry.name) === key);
   if (!preset) return;
+  if (hasUnsavedWork() && !await askToConfirm(`Replace what’s on this ${documentType}?\n\n“${preset.name}” will be loaded over changes you haven’t saved. Go back and select Save draft to keep them.`, "Load preset")) {
+    presetSelect.value = "";
+    return;
+  }
   presetName.value = preset.name;
   applyInvoiceState(adaptPresetSnapshot(preset));
-  documentDirty = true;
+  presetSelect.value = key;
+  markDirty();
+  presetUntouched = true;
   setStatus(preset.type === documentType ? "Preset loaded" : `${presetTypeLabels[preset.type].replace(/s$/, "")} loaded`);
 });
 
 invoicePage.addEventListener("input", (event) => {
-  documentDirty = true;
   const presetField = event.target.closest("[data-preset-field]");
   if (presetField) {
     invoicePage
@@ -494,6 +577,65 @@ invoicePage.addEventListener("input", (event) => {
   }
   if (presetField?.dataset.presetField === 'clientGstin') syncRecipientGstin();
   calculateTotals();
+  syncClientInputs();
+  renderDocumentTitle();
+  markDirty();
+});
+
+// These hold one value each, so Enter finishes editing instead of adding a line.
+invoicePage.addEventListener("keydown", (event) => {
+  if (event.key !== "Enter" || !event.target.matches("[data-number], [data-item-sac]")) return;
+  event.preventDefault();
+  event.target.blur();
+});
+
+// The client fields beside the document write to the same places on it.
+const clientInputs = {
+  clientName: document.getElementById("clientNameInput"),
+  clientAddress: document.getElementById("clientAddressInput"),
+  clientGstin: document.getElementById("clientGstinInput"),
+};
+
+function getPresetFieldLines(name) {
+  const copy = document.createElement("template");
+  copy.innerHTML = invoicePage.querySelector(`[data-preset-field="${name}"]`).innerHTML;
+  copy.content.querySelectorAll("br").forEach((node) => node.replaceWith("\n"));
+  copy.content.querySelectorAll("div, p").forEach((node) => node.prepend("\n"));
+  return copy.content.textContent.replace(/\u00a0/g, " ").split("\n").map((line) => line.trim()).filter(Boolean).join("\n");
+}
+
+function syncClientInputs() {
+  Object.entries(clientInputs).forEach(([name, input]) => {
+    if (input !== document.activeElement) input.value = getPresetFieldLines(name);
+  });
+  const type = document.getElementById("recipientTypeSelect").value;
+  document.getElementById("clientGstinGroup").hidden = type === "unregistered";
+  const hint = document.getElementById("clientGstinHint");
+  const gstin = getPresetFieldText("clientGstin").toUpperCase();
+  let message = "";
+  let tone = "";
+  if (type === "registered" && gstin) {
+    if (InvoiceGST.validGstin(gstin)) [message, tone] = [`Valid GSTIN, ${InvoiceGST.states[gstin.slice(0, 2)]}`, "good"];
+    else if (gstin.length < 15) message = `${gstin.length} of 15 characters`;
+    else [message, tone] = ["This GSTIN isn’t valid. Check it for a typo.", "bad"];
+  }
+  hint.textContent = message;
+  hint.dataset.tone = tone;
+  hint.hidden = !message;
+}
+
+Object.entries(clientInputs).forEach(([name, input]) => {
+  input.addEventListener("input", () => {
+    const text = document.createElement("div");
+    text.textContent = name === "clientGstin" ? input.value.toUpperCase() : input.value;
+    setPresetField(name, text.innerHTML.replace(/\n/g, "<br>"));
+    if (name === "clientGstin") syncRecipientGstin();
+    calculateTotals();
+    syncClientInputs();
+    renderDocumentTitle();
+    markDirty();
+  });
+  input.addEventListener("blur", syncClientInputs);
 });
 lineItems.addEventListener("click", (event) => {
   const button = event.target.closest(".remove-line");
@@ -502,10 +644,19 @@ lineItems.addEventListener("click", (event) => {
     setStatus("Keep at least one item");
     return;
   }
-  button.closest(".line-item").remove();
-  documentDirty = true;
+  const row = button.closest(".line-item");
+  const next = row.nextElementSibling;
+  row.remove();
+  markDirty();
   calculateTotals();
-  setStatus("Line item removed");
+  setStatus("Line item removed", {
+    action: "Undo",
+    onAction: () => {
+      lineItems.insertBefore(row, next?.parentNode === lineItems ? next : null);
+      calculateTotals();
+      markDirty();
+    },
+  });
 });
 invoicePage.addEventListener("paste", (event) => {
   if (!event.target.matches('[contenteditable="true"]')) return;
@@ -518,6 +669,9 @@ refreshPresetSelect();
 setPresetField("invoiceNumber", "DRAFT");
 setInvoiceDates();
 calculateTotals();
+syncClientInputs();
+renderImageControls();
+renderDocumentState();
 loadProformaHandoff();
 
 // A proforma's "Create tax invoice" opens this page with its contents as a fresh draft.
@@ -538,66 +692,29 @@ function loadProformaHandoff() {
   };
   applyInvoiceState(snapshot);
   paidFromProforma = Boolean(handoff.paid);
-  documentDirty = true;
+  markDirty();
   setStatus(`Drafted from ${handoff.number}${handoff.paid ? ' — will finalize as Paid' : ''}`);
 }
 
 function initializeWorkspace() {
-  const workspace = document.createElement('section');
-  workspace.className = 'panel cloud-panel';
-  workspace.innerHTML = `
-    <div class="panel-title"><span>Cloud workspace</span></div>
-    <p class="panel-help" id="cloudStatus" role="status">Connecting…</p>
-    <form id="cloudSignIn" class="panel-form">
-      <label class="field-label" for="cloudEmail">Your email</label>
-      <input class="field-input" id="cloudEmail" type="email" autocomplete="email" value="wizardcogofficial@gmail.com" required />
-      <button class="primary-button" type="submit">Send sign-in link</button>
-    </form>
-    <button class="secondary-button" id="cloudSignOut" type="button" hidden>Sign out</button>
-    <div id="cloudWorkspace" class="panel-form" hidden>
-      <p class="panel-help" id="nextCloudNumber">Next number is assigned on finalization.</p>
-      <button class="primary-button" id="saveDraft" type="button">Save draft</button>
-      <label class="field-label" for="documentHistory">Saved ${documentLabel}s</label>
-      <select class="field-input" id="documentHistory"><option value="">Choose a saved document</option></select>
-      <label class="field-label" for="documentStatusSelect">Document status</label>
-      <select class="field-input" id="documentStatusSelect" disabled><option value="draft">Draft</option><option value="issued">Issued</option>${isQuotation ? '' : '<option value="paid">Paid</option>'}<option value="cancelled">Cancelled (number kept)</option></select>
-      <div id="releaseNumberGroup" class="panel-form" hidden>
-        <button class="secondary-button" id="releaseNumber" type="button">Cancel &amp; reuse number</button>
-        <p class="panel-help">Printed but never sent to the client? Cancel it here and the next ${documentLabel} you finalize gets this number.</p>
-      </div>
-      ${isProforma ? '<button class="primary-button" id="convertToInvoice" type="button" hidden>Create tax invoice from this</button>' : ''}
-      <button class="secondary-button" id="importLocalPresets" type="button">Import browser presets</button>
-    </div>`;
-  document.querySelector('.document-nav').after(workspace);
-
-  const gstPanel = document.createElement('section');
-  gstPanel.className = 'panel gst-controls';
-  const stateOptions = Object.keys(InvoiceGST.states).sort().map(code => `<option value="${code}" ${code === '19' ? 'selected' : ''}>${InvoiceGST.stateLabel(code)}</option>`).join('');
-  gstPanel.innerHTML = `
-    <div class="panel-title"><span>GST &amp; authorisation</span></div>
-    <label class="field-label" for="recipientTypeSelect">Client registration</label>
-    <select class="field-input" id="recipientTypeSelect"><option value="registered">GST-registered</option><option value="unregistered">Unregistered (URP)</option><option value="uin">UIN holder</option></select>
-    <label class="field-label" for="placeOfSupplySelect">Place of supply</label>
-    <select class="field-input" id="placeOfSupplySelect">${stateOptions}</select>
-    <label class="field-label" for="reverseChargeSelect">Reverse charge</label>
-    <select class="field-input" id="reverseChargeSelect"><option value="no">No</option><option value="yes">Yes — GST paid by recipient</option></select>
-    ${isQuotation ? '' : '<label class="field-label" for="copyTypeSelect">Invoice copy</label><select class="field-input" id="copyTypeSelect"><option value="recipient">Original for Recipient</option><option value="supplier">Duplicate for Supplier</option></select>'}
-    <label class="upload-card"><input id="signatureUpload" type="file" accept="image/png,image/jpeg" /><span>Add signature</span><small>Your authorised signatory's signature</small></label>
-    <button class="secondary-button slim-button" id="clearSignature" type="button">Remove signature</button>
-    <button class="secondary-button" id="saveBusinessDefaults" type="button">Save business details</button>
-    <details class="gst-extra"><summary>e-Invoice, if applicable</summary><div class="panel-form">
-      <label class="checkbox-label"><input id="eInvoiceEnabled" type="checkbox" /> Include IRP details</label>
-      <p class="panel-help">Use the IRN, acknowledgement and signed QR returned by your Invoice Registration Portal.</p>
-      <label class="upload-card"><input id="qrUpload" type="file" accept="image/png,image/jpeg" /><span>Add signed QR image</span></label>
-    </div></details>`;
-  document.querySelector('.sidebar .compact-panel').before(gstPanel);
-
   const eInvoice = document.createElement('section');
   eInvoice.className = 'einvoice-details';
   eInvoice.id = 'einvoiceDetails';
   eInvoice.hidden = true;
   eInvoice.innerHTML = `<div><span>Invoice Reference Number (IRN)</span><strong contenteditable="true" data-preset-field="irn" data-placeholder="64-character IRN from your IRP"></strong><p><span>Acknowledgement</span> <strong contenteditable="true" data-preset-field="ackNumber" data-placeholder="Acknowledgement number"></strong> · <strong contenteditable="true" data-preset-field="ackDate" data-placeholder="YYYY-MM-DD"></strong></p></div><div id="irnQr" class="irn-qr"></div>`;
   document.querySelector('.supply-details').after(eInvoice);
+
+  // Zero-height, so the document's own layout is untouched. Hidden in print.
+  const addLine = document.createElement('div');
+  addLine.className = 'add-line';
+  addLine.innerHTML = '<button id="addItem" type="button">+ Add line item</button>';
+  document.querySelector('.invoice-table').after(addLine);
+  document.getElementById('addItem').addEventListener('click', () => {
+    const description = addLineItem().querySelector('[data-item-description]');
+    markDirty();
+    description.focus();
+    window.getSelection().selectAllChildren(description);
+  });
 
   document.getElementById('cloudSignIn').addEventListener('submit', async event => {
     event.preventDefault();
@@ -609,25 +726,33 @@ function initializeWorkspace() {
     } catch (error) { showCloudError(error); }
     finally { button.disabled = false; }
   });
+  document.getElementById('cloudRetry').addEventListener('click', () => leaveFor(() => window.location.reload(), 'Reload'));
   document.getElementById('cloudSignOut').addEventListener('click', async () => {
+    if (!await confirmLeaving('Sign out')) return;
+    documentDirty = false;
     try { await cloud.signOut(); window.location.reload(); } catch (error) { showCloudError(error); }
   });
-  document.getElementById('saveDraft').addEventListener('click', async () => {
-    try { await saveCurrentDraft(); await refreshCloudData(); setStatus('Draft saved to cloud'); }
-    catch (error) { showCloudError(error); }
+  document.getElementById('saveDraft').addEventListener('click', saveDraftFromBar);
+  document.addEventListener('keydown', event => {
+    if (event.key.toLowerCase() !== 's' || !(event.metaKey || event.ctrlKey) || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    if (!document.getElementById('saveDraft').disabled && !document.querySelector('dialog[open]')) saveDraftFromBar();
   });
-  document.getElementById('documentHistory').addEventListener('change', async event => {
-    const documentId = event.target.value;
-    if (!documentId) return;
-    try {
-      if (documentDirty && !await askToConfirm('Load this document? Save your current draft first if you want to keep these edits.', 'Load document')) return;
-      currentDocument = await cloud.document(documentId);
-      applyInvoiceState(currentDocument.snapshot, { document: true });
-      documentDirty = false;
-      renderDocumentState();
-      setStatus('Document loaded');
-    } catch (error) { showCloudError(error); }
+  const documentsDialog = document.getElementById('documentsDialog');
+  document.getElementById('openDocuments').addEventListener('click', () => { renderDocumentLists(); documentsDialog.showModal(); });
+  document.getElementById('closeDocuments').addEventListener('click', () => documentsDialog.close());
+  documentsDialog.addEventListener('click', event => { if (event.target === documentsDialog) documentsDialog.close(); });
+  document.getElementById('documentSearch').addEventListener('input', renderDocumentLists);
+  document.getElementById('documentFilters').addEventListener('click', event => {
+    const chip = event.target.closest('button');
+    if (!chip) return;
+    documentFilter = chip.dataset.status;
+    renderDocumentLists();
   });
+  document.querySelectorAll('.document-list').forEach(list => list.addEventListener('click', event => {
+    const row = event.target.closest('button');
+    if (row) openDocument(row.dataset.id);
+  }));
   document.getElementById('documentStatusSelect').addEventListener('change', async event => {
     if (!currentDocument || currentDocument.status === 'draft') return;
     try {
@@ -639,12 +764,12 @@ function initializeWorkspace() {
   document.getElementById('releaseNumber').addEventListener('click', async () => {
     if (!currentDocument || currentDocument.status !== 'issued') return;
     const number = currentDocument.document_number;
-    if (!await askToConfirm(`Cancel ${number} and reuse its number?\n\nOnly do this if it was never sent to the client. The cancelled record stays in history, and ${number} will be assigned to the next ${documentLabel} you finalize.`, 'Cancel & reuse number')) return;
+    if (!await askToConfirm(`Cancel ${number} and reuse its number?\n\nOnly do this if it was never sent to the client. The cancelled record stays in history, and ${number} will be assigned to the next ${documentType} you finalize.`, 'Cancel & reuse number')) return;
     try {
       currentDocument = await cloud.releaseNumber(currentDocument.id);
       renderDocumentState();
       await refreshCloudData();
-      setStatus(`${number} cancelled — number will be reused`);
+      setStatus(`${number} cancelled, its number will be reused`);
     } catch (error) { showCloudError(error); renderDocumentState(); }
   });
   document.getElementById('convertToInvoice')?.addEventListener('click', () => {
@@ -663,25 +788,23 @@ function initializeWorkspace() {
   });
   document.getElementById('placeOfSupplySelect').addEventListener('change', () => {
     placeOfSupplyTouched = true;
-    documentDirty = true;
     if (document.getElementById('recipientTypeSelect').value === 'unregistered') setPresetField('clientState', InvoiceGST.stateLabel(document.getElementById('placeOfSupplySelect').value));
     calculateTotals();
+    markDirty();
   });
-  document.getElementById('reverseChargeSelect').addEventListener('change', () => { documentDirty = true; calculateTotals(); });
+  document.getElementById('reverseChargeSelect').addEventListener('change', () => { calculateTotals(); markDirty(); });
   document.getElementById('recipientTypeSelect').addEventListener('change', event => {
     if (event.target.value === 'unregistered') setPresetField('clientGstin', 'URP');
     else if (getPresetFieldText('clientGstin') === 'URP') setPresetField('clientGstin', '');
-    documentDirty = true;
     calculateTotals();
+    syncClientInputs();
+    markDirty();
   });
   document.getElementById('copyTypeSelect')?.addEventListener('change', event => {
     setPresetField('copyType', event.target.value === 'supplier' ? 'Duplicate for Supplier' : 'Original for Recipient');
-    if (!currentDocument || currentDocument.status === 'draft') documentDirty = true;
+    if (!currentDocument || currentDocument.status === 'draft') markDirty();
   });
-  document.getElementById('signatureUpload').addEventListener('change', event => readFileAsDataUrl(event.target.files[0], src => { setSignature(src); documentDirty = true; }));
-  document.getElementById('clearSignature').addEventListener('click', () => { setSignature(''); documentDirty = true; });
-  document.getElementById('eInvoiceEnabled').addEventListener('change', event => { eInvoice.hidden = !event.target.checked; documentDirty = true; });
-  document.getElementById('qrUpload').addEventListener('change', event => readFileAsDataUrl(event.target.files[0], src => { setQrImage(src); documentDirty = true; }));
+  document.getElementById('eInvoiceEnabled').addEventListener('change', event => { eInvoice.hidden = !event.target.checked; renderEInvoiceOptions(); markDirty(); });
   document.getElementById('saveBusinessDefaults').addEventListener('click', saveBusinessDefaults);
   cloud.subscribe(handleCloudSession);
   cloud.ready.then(handleCloudSession);
@@ -698,6 +821,11 @@ function setSignature(src) {
     img.alt = 'Authorised signatory signature';
     box.append(img);
   }
+  renderImageControls();
+}
+
+function renderEInvoiceOptions() {
+  document.getElementById('eInvoiceOptions').hidden = !document.getElementById('eInvoiceEnabled').checked;
 }
 
 function setQrImage(src) {
@@ -725,15 +853,20 @@ function syncRecipientGstin() {
 function askToConfirm(message, confirmLabel) {
   const dialog = document.createElement('dialog');
   dialog.className = 'confirm-dialog';
+  const [question, ...details] = message.split('\n\n');
+  const title = document.createElement('h2');
+  title.id = 'confirmTitle';
+  title.textContent = question;
   const text = document.createElement('p');
-  text.id = 'confirmMessage';
-  text.textContent = message;
-  dialog.setAttribute('aria-labelledby', text.id);
+  text.id = 'confirmDetails';
+  text.textContent = details.join('\n\n');
+  dialog.setAttribute('aria-labelledby', title.id);
+  dialog.setAttribute('aria-describedby', text.id);
   const actions = document.createElement('form');
   actions.method = 'dialog';
   actions.innerHTML = '<button class="secondary-button" value="">Go back</button><button class="primary-button" value="confirm"></button>';
   actions.lastElementChild.textContent = confirmLabel;
-  dialog.append(text, actions);
+  dialog.append(title, text, actions);
   document.body.append(dialog);
   dialog.showModal();
   return new Promise((resolve) => {
@@ -745,24 +878,98 @@ function askToConfirm(message, confirmLabel) {
 }
 
 function showCloudError(error) {
-  document.getElementById('cloudStatus').textContent = error.message || 'The operation could not be completed.';
-  setStatus('Needs attention');
+  setStatus(error.message || 'The operation could not be completed.', { tone: 'error', action: 'Dismiss' });
+}
+
+// Explains what is stopping a save or print, with a way to get to it.
+function showBlocker(error) {
+  const feedback = document.getElementById('printFeedback');
+  document.getElementById('printFeedbackMessage').textContent = error.message || 'Printing could not start. Please try again.';
+  document.getElementById('printSignIn').hidden = Boolean(cloud.user || cloud.failure);
+  const show = document.getElementById('printShowField');
+  show.hidden = !error.field;
+  show.onclick = () => revealField(error.field);
+  feedback.hidden = false;
+  feedback.focus({ preventScroll: true });
+}
+
+async function saveDraftFromBar() {
+  document.getElementById('printFeedback').hidden = true;
+  if (!cloud.user) return showBlocker(new Error(cloud.failure || `Sign in to save this ${documentType}. It stays in this tab until then.`));
+  try {
+    await saveCurrentDraft();
+    setStatus('Draft saved');
+    await refreshCloudData();
+  } catch (error) { showCloudError(error); }
+}
+
+async function openDocument(id) {
+  const dialog = document.getElementById('documentsDialog');
+  if (dialog.open) dialog.close();
+  if (id === currentDocument?.id && !hasUnsavedWork()) return;
+  if (!await confirmLeaving(`Open other ${documentType}`)) return;
+  try {
+    currentDocument = await cloud.document(id);
+    applyInvoiceState(currentDocument.snapshot, { document: true });
+    documentDirty = false;
+    presetSelect.value = '';
+    document.getElementById('printFeedback').hidden = true;
+    renderDocumentState();
+    window.scrollTo(0, 0);
+  } catch (error) { showCloudError(error); }
+}
+
+function documentRow(doc) {
+  const row = document.createElement('button');
+  row.type = 'button';
+  row.dataset.id = doc.id;
+  if (doc.id === currentDocument?.id) row.setAttribute('aria-current', 'true');
+  row.innerHTML = '<strong></strong><span class="badge"></span><small></small><small></small>';
+  const [client, badge, details, amount] = row.children;
+  client.textContent = doc.client_name || 'Unnamed client';
+  badge.textContent = statusLabels[doc.status];
+  badge.dataset.status = doc.status;
+  const date = new Date(doc.issue_date || doc.created_at).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' });
+  details.textContent = [doc.document_number, date, doc.number_released_at && 'number reused'].filter(Boolean).join(' · ');
+  amount.textContent = doc.total_paise == null ? '' : formatCurrency(doc.total_paise / 100);
+  return row;
+}
+
+function renderDocumentLists() {
+  const fill = (id, documents, empty) => {
+    const list = document.getElementById(id);
+    list.replaceChildren(...documents.map(documentRow));
+    if (documents.length) return;
+    const text = document.createElement('p');
+    text.textContent = empty;
+    list.append(text);
+  };
+  const none = `No saved ${documentType}s yet. Save a draft and it shows up here.`;
+  const search = document.getElementById('documentSearch').value.trim().toLowerCase();
+  document.querySelectorAll('#documentFilters button').forEach(chip => chip.setAttribute('aria-pressed', String(chip.dataset.status === documentFilter)));
+  document.getElementById('openDocuments').hidden = !savedDocuments.length;
+  fill('recentDocuments', savedDocuments.slice(0, 4), none);
+  fill('documentResults', savedDocuments.filter(doc => (!documentFilter || doc.status === documentFilter)
+    && `${doc.client_name || ''} ${doc.document_number || ''}`.toLowerCase().includes(search)), savedDocuments.length ? `No ${documentType}s match.` : none);
 }
 
 async function handleCloudSession() {
   const user = cloud.user;
   const id = user?.id || null;
-  document.getElementById('cloudSignIn').hidden = Boolean(user);
-  document.getElementById('cloudSignOut').hidden = !user;
+  document.getElementById('signInPanel').hidden = Boolean(user);
+  document.getElementById('cloudSignIn').hidden = Boolean(user || cloud.failure);
+  document.getElementById('cloudRetry').hidden = !cloud.failure;
   document.getElementById('cloudWorkspace').hidden = !user;
-  document.getElementById('printAuthHint').hidden = Boolean(user);
+  document.getElementById('account').hidden = !user;
+  document.getElementById('accountEmail').textContent = user?.email || '';
   document.getElementById('printSignIn').hidden = Boolean(user);
   if (id !== lastCloudUser) document.getElementById('printFeedback').hidden = true;
-  document.getElementById('cloudStatus').textContent = cloud.failure || (user ? `Connected as ${user.email}` : 'Sign in to sync presets, save drafts and issue documents.');
+  document.getElementById('cloudStatus').textContent = cloud.failure || 'We’ll email you a link. Open it in this browser. You can fill in and print drafts without signing in.';
+  renderSaveState();
   if (id === lastCloudUser) return;
   lastCloudUser = id;
   cloudPresets = null;
-  if (!user) { refreshPresetSelect(); return; }
+  if (!user) { savedDocuments = []; refreshPresetSelect(); return; }
   try {
     const defaults = await cloud.businessSettings();
     if (defaults?.common && !documentDirty && !currentDocument) {
@@ -780,10 +987,8 @@ async function refreshCloudData() {
   ]);
   cloudPresets = presets.map(preset => ({ type: preset.document_type, name: preset.name, snapshot: preset.snapshot }));
   refreshPresetSelect();
-  const history = document.getElementById('documentHistory');
-  history.replaceChildren(new Option('Choose a saved document', ''));
-  documents.forEach(doc => history.add(new Option(`${doc.document_number || 'Draft'} · ${doc.client_name || 'Unnamed client'} · ${doc.number_released_at ? 'cancelled, number reused' : doc.status}`, doc.id)));
-  if (currentDocument) history.value = currentDocument.id;
+  savedDocuments = documents;
+  renderDocumentLists();
   const reusing = nextNumber && documents.some(doc => doc.number_released_at && doc.document_number === nextNumber);
   document.getElementById('nextCloudNumber').textContent = nextNumber
     ? `Next: ${nextNumber}${reusing ? ' (reused from a cancelled document)' : ''}`
@@ -797,28 +1002,40 @@ async function saveBusinessDefaults() {
     const existing = await cloud.businessSettings() || {};
     existing.common = Object.fromEntries(keys.map(key => [key, invoicePage.querySelector(`[data-preset-field="${key}"]`)?.innerHTML || '']));
     await cloud.saveBusinessSettings(existing);
-    setStatus('Business details saved');
+    setStatus('Business details saved as default');
   } catch (error) { showCloudError(error); }
 }
 
 function validateDocument() {
-  for (const [field, label] of [['senderName', 'Supplier legal name'], ['senderAddress', 'Supplier address'], ['clientName', 'Client legal name'], ['clientAddress', 'Client address']]) {
-    if (!getPresetFieldText(field)) throw new Error(`${label} is required.`);
+  const onPage = name => invoicePage.querySelector(`[data-preset-field="${name}"]`);
+  const invalid = (message, field) => Object.assign(new Error(message), { field });
+  for (const [name, label, field] of [['senderName', 'Supplier legal name', onPage('senderName')], ['senderAddress', 'Supplier address', onPage('senderAddress')], ['clientName', 'Client name', clientInputs.clientName], ['clientAddress', 'Client address', clientInputs.clientAddress]]) {
+    if (!getPresetFieldText(name)) throw invalid(`${label} is required.`, field);
   }
-  if (!InvoiceGST.validGstin(getPresetFieldText('supplierGstin'))) throw new Error('The supplier GSTIN is missing or has an invalid format/checksum.');
+  if (!InvoiceGST.validGstin(getPresetFieldText('supplierGstin'))) throw invalid('The supplier GSTIN is missing or isn’t valid.', onPage('supplierGstin'));
   const recipientType = document.getElementById('recipientTypeSelect').value;
   const gstin = getPresetFieldText('clientGstin').toUpperCase();
-  if (documentType === 'invoice' && recipientType === 'registered' && !InvoiceGST.validGstin(gstin)) throw new Error('Enter the client’s GSTIN, or select Unregistered (URP).');
-  if (documentType === 'invoice' && recipientType === 'uin' && !/^\d{2}[A-Z0-9]{13}$/.test(gstin)) throw new Error('Enter the recipient’s 15-character UIN.');
-  if (!InvoiceGST.states[document.getElementById('placeOfSupplySelect').value]) throw new Error('Choose the place of supply.');
+  if (documentType === 'invoice' && recipientType === 'registered' && !InvoiceGST.validGstin(gstin)) throw invalid('Enter the client’s GSTIN, or select Unregistered (URP).', clientInputs.clientGstin);
+  if (documentType === 'invoice' && recipientType === 'uin' && !/^\d{2}[A-Z0-9]{13}$/.test(gstin)) throw invalid('Enter the recipient’s 15-character UIN.', clientInputs.clientGstin);
+  const supply = document.getElementById('placeOfSupplySelect');
+  if (!InvoiceGST.states[supply.value]) throw invalid('Choose the place of supply.', supply);
   for (const row of lineItems.querySelectorAll('.line-item')) {
-    if (!row.querySelector('[data-item-description]').textContent.trim()) throw new Error('Each service needs a description.');
-    if (!/^\d{6}$/.test(row.querySelector('[data-item-sac]').textContent.trim())) throw new Error('Enter a six-digit SAC for each service.');
-    const numeric = kind => row.querySelector(`[data-number="${kind}"]`).textContent.replace(/[₹,\s]/g, '');
-    if (!/^\d+(\.\d+)?$/.test(numeric('qty')) || !/^\d+(\.\d+)?$/.test(numeric('rate')) || Number(numeric('qty')) <= 0) throw new Error('Enter valid positive quantities and non-negative rates.');
+    const description = row.querySelector('[data-item-description]');
+    if (!description.textContent.trim()) throw invalid('Each service needs a description.', description);
+    const sac = row.querySelector('[data-item-sac]');
+    if (!/^\d{6}$/.test(sac.textContent.trim())) throw invalid('Enter a six-digit SAC for each service.', sac);
+    for (const kind of ['qty', 'rate']) {
+      const cell = row.querySelector(`[data-number="${kind}"]`);
+      const value = cell.textContent.replace(/[₹,\s]/g, '');
+      if (!/^\d+(\.\d+)?$/.test(value) || (kind === 'qty' && Number(value) <= 0)) throw invalid('Enter valid positive quantities and non-negative rates.', cell);
+    }
   }
   if (document.getElementById('eInvoiceEnabled').checked) {
-    if (!/^[a-f0-9]{64}$/i.test(getPresetFieldText('irn')) || !/^\d{15}$/.test(getPresetFieldText('ackNumber')) || !/^\d{4}-\d{2}-\d{2}$/.test(getPresetFieldText('ackDate')) || !document.getElementById('irnQr').querySelector('img')) throw new Error('Complete the IRN, acknowledgement, date and signed QR from your IRP.');
+    const message = 'Complete the IRN, acknowledgement, date and signed QR from your IRP.';
+    for (const [name, pattern] of [['irn', /^[a-f0-9]{64}$/i], ['ackNumber', /^\d{15}$/], ['ackDate', /^\d{4}-\d{2}-\d{2}$/]]) {
+      if (!pattern.test(getPresetFieldText(name))) throw invalid(message, onPage(name));
+    }
+    if (!document.getElementById('irnQr').querySelector('img')) throw invalid(message, document.getElementById('qrUpload'));
   }
 }
 
@@ -834,14 +1051,16 @@ async function saveCurrentDraft() {
       documentDirty = JSON.stringify(snapshot) !== JSON.stringify(collectInvoiceState());
       renderDocumentState();
       return doc;
-    }).finally(() => { draftSave = null; });
+    }).finally(() => { draftSave = null; renderSaveState(); });
+  renderSaveState();
   return draftSave;
 }
 
 function setDocumentLocked(locked) {
   invoicePage.querySelectorAll('[contenteditable]').forEach(field => { field.contentEditable = String(!locked); });
   invoicePage.querySelectorAll('.remove-line').forEach(button => { button.disabled = locked; });
-  for (const id of ['templateSelect', 'resetDesign', 'addItem', 'logoUpload', 'imageUpload', 'clearLogo', 'clearImage', 'signatureUpload', 'clearSignature', 'placeOfSupplySelect', 'reverseChargeSelect', 'recipientTypeSelect', 'eInvoiceEnabled', 'qrUpload', 'saveDraft', 'printDraft']) {
+  templateInputs.forEach(input => { input.disabled = locked; });
+  for (const id of ['clientNameInput', 'clientAddressInput', 'clientGstinInput', 'saveBusinessDefaults', 'resetDesign', 'addItem', 'logoUpload', 'imageUpload', 'clearLogo', 'clearImage', 'signatureUpload', 'clearSignature', 'placeOfSupplySelect', 'reverseChargeSelect', 'recipientTypeSelect', 'eInvoiceEnabled', 'qrUpload', 'saveDraft', 'printDraft']) {
     const control = document.getElementById(id);
     if (control) control.disabled = locked;
   }
@@ -852,18 +1071,40 @@ function renderDocumentState() {
   setDocumentLocked(Boolean(issued || isFinalizing));
   invoicePage.classList.toggle('is-draft', !issued);
   invoicePage.dataset.watermark = isQuotation ? 'DRAFT QUOTATION' : isProforma ? 'DRAFT PROFORMA' : 'DRAFT · NOT A TAX INVOICE';
-  document.getElementById('printInvoice').textContent = isFinalizing ? 'Finalizing…' : issued ? 'Reprint / Save PDF' : 'Finalize & Print';
+  document.getElementById('printInvoice').textContent = isFinalizing ? 'Finalizing…' : issued ? 'Print or save PDF' : 'Finalize & print';
   const status = document.getElementById('documentStatusSelect');
   const released = Boolean(currentDocument?.number_released_at);
   if (status) { status.value = currentDocument?.status || 'draft'; status.disabled = !issued || released; }
+  document.getElementById('issuedPanel').hidden = !issued;
+  document.getElementById('saveDraft').hidden = issued;
+  document.getElementById('printDraft').hidden = issued;
   document.getElementById('releaseNumberGroup').hidden = currentDocument?.status !== 'issued' || Boolean(currentDocument?.snapshot?.einvoice?.enabled);
   const convert = document.getElementById('convertToInvoice');
   if (convert) convert.hidden = !issued || currentDocument.status === 'cancelled';
   if (issued) {
     setPresetField('invoiceNumber', currentDocument.document_number);
-    const labels = { issued: isQuotation ? 'Issued' : isProforma ? 'Awaiting payment' : 'Unpaid', paid: 'Paid', cancelled: 'Cancelled' };
-    setPresetField('invoiceStatus', labels[currentDocument.status]);
-  } else setPresetField('invoiceStatus', 'Draft');
+  }
+  setPresetField('invoiceStatus', statusLabels[issued ? currentDocument.status : 'draft']);
+  renderDocumentTitle();
+  renderSaveState();
+  renderDocumentLists();
+}
+
+function renderDocumentTitle() {
+  const client = getPresetFieldText('clientName');
+  const named = client && (currentDocument || client !== sampleClientName);
+  document.getElementById('documentTitle').textContent = named ? client : `New ${documentType}`;
+  const badge = document.getElementById('documentBadge');
+  badge.dataset.status = currentDocument?.status || 'draft';
+  badge.textContent = statusLabels[badge.dataset.status];
+}
+
+function renderSaveState() {
+  const state = document.getElementById('saveState');
+  if (currentDocument && currentDocument.status !== 'draft') state.textContent = `${currentDocument.document_number}, locked`;
+  else if (draftSave) state.textContent = 'Saving…';
+  else if (hasUnsavedWork()) state.textContent = currentDocument ? 'Unsaved changes' : 'Not saved yet';
+  else state.textContent = currentDocument ? 'Draft saved' : 'Click anything on the page to edit it';
 }
 
 async function finalizeAndPrint() {
@@ -886,6 +1127,7 @@ async function finalizeAndPrint() {
     }
     if (!currentDocument || currentDocument.status === 'draft') {
       validateDocument();
+      if (!await askToConfirm(`Finalize this ${documentType} for ${getPresetFieldText('clientName')}?\n\nThe total is ${grandTotal.textContent}. It gets its number now, and its contents can’t be edited afterwards.`, 'Finalize & print')) return;
       isFinalizing = true;
       renderDocumentState();
       await saveCurrentDraft();
@@ -907,12 +1149,7 @@ async function finalizeAndPrint() {
     calculateTotals();
     window.print();
   } catch (error) {
-    showCloudError(error);
-    document.getElementById('printFeedbackMessage').textContent = error.message || 'Printing could not start. Please try again.';
-    document.getElementById('printSignIn').hidden = Boolean(cloud.user || cloud.failure);
-    feedback.hidden = false;
-    feedback.scrollIntoView({ block: 'nearest' });
-    feedback.focus({ preventScroll: true });
+    showBlocker(error);
   }
   finally { isFinalizing = false; renderDocumentState(); button.disabled = false; }
 }
